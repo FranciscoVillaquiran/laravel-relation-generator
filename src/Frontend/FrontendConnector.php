@@ -64,8 +64,15 @@ class FrontendConnector
         }
         $project = $installer->inspectProject($path, $originalVite);
         $entry = $project['entry'];
-        $expected = $installer->expectedInstallation($entry);
-        if ($this->read($installer->frontendPath($root, '.lrg/frontend-manifest.json')) !== $expected['manifest']) {
+        $manifestPath = $installer->frontendPath($root, '.lrg/frontend-manifest.json');
+        $manifestContents = $this->read($manifestPath);
+        $manifest = json_decode($manifestContents, true, 512, JSON_THROW_ON_ERROR);
+        $variant = $manifest['template']['variant'] ?? null;
+        if (!is_string($variant)) {
+            throw new RuntimeException('The installed React template does not declare a supported variant.');
+        }
+        $expected = $installer->expectedInstallation($entry, $variant);
+        if ($manifestContents !== $expected['manifest']) {
             throw new RuntimeException('The installed LRG template is absent, modified, or incompatible with this package version.');
         }
         foreach ($expected['files'] as $name => $contents) {
@@ -94,7 +101,7 @@ class FrontendConnector
                 }
             }
         }
-        return compact('root', 'entry', 'vite', 'originalVite', 'state', 'expected');
+        return compact('root', 'entry', 'vite', 'originalVite', 'state', 'expected', 'variant');
     }
 
     /** Build the full update before touching the frontend. */
@@ -103,7 +110,7 @@ class FrontendConnector
         $frontend = $this->inspectFrontend($path);
         $json = (new MetadataGenerator())->json($this->backendRoot);
         $metadata = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-        if (($metadata['version'] ?? null) !== '2.0' || empty($metadata['entities'])) {
+        if (!in_array($metadata['version'] ?? null, ['2.0', '3.0'], true) || empty($metadata['entities'])) {
             throw new RuntimeException('No verified LRG CRUD entities are available for connection.');
         }
         $prefix = $metadata['api_prefix'] ?? null;

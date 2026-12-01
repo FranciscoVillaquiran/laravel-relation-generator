@@ -19,7 +19,7 @@ test("the four demonstration scenarios use the same validated contract", () => {
 
 test("rejects unknown versions, extensions and invalid endpoint parameters", () => {
   const invalid = structuredClone(metadata);
-  invalid.version = "3.0";
+  invalid.version = "4.0";
   assert.throws(() => validateMetadata(invalid), /no soportado/);
   invalid.version = "1.0";
   invalid.entities[0].fields[0].label = "not in contract";
@@ -67,6 +67,26 @@ test("accepts version 2 with arbitrary keys and verified relations", () => {
   assert.equal(fieldsFor(fixture, projects).find((field) => field.name === "department_code").related.id, "departments");
   const badges = fixture.entities.find((entity) => entity.id === "badges");
   assert.equal(fieldsFor(fixture, badges).find((field) => field.name === "person_code").related.id, "people");
+});
+
+test("accepts Cloudinary image fields only in metadata contract version 3", () => {
+  const fixture = v2Fixture();
+  fixture.version = "3.0";
+  const articles = fixture.entities.find((entity) => entity.id === "articles");
+  const title = articles.fields.find((field) => field.name === "title");
+  title.type = "image";
+  title.storage = "cloudinary";
+  assert.equal(validateMetadata(fixture), fixture);
+  assert.equal(fieldsFor(fixture, articles).find((field) => field.name === "title").widget, "image");
+  const imagePayload = makePayload(fieldsFor(fixture, articles), { title: "https://res.cloudinary.com/demo/image/upload/a.jpg" }, true);
+  assert.equal("title" in imagePayload, false);
+  const missingStorage = structuredClone(fixture);
+  delete missingStorage.entities.find((entity) => entity.id === "articles").fields.find((field) => field.name === "title").storage;
+  assert.throws(() => validateMetadata(missingStorage), /imagen inválida/);
+  const unsupportedVersion = structuredClone(fixture);
+  unsupportedVersion.version = "2.0";
+  delete unsupportedVersion.entities.find((entity) => entity.id === "articles").fields.find((field) => field.name === "title").storage;
+  assert.throws(() => validateMetadata(unsupportedVersion), /imagen inválida/);
 });
 
 test("rejects malformed or unverified version 2 associations", () => {

@@ -2,6 +2,7 @@
 
 namespace Franciscovillaquiran\LaravelRelationGenerator\Console\Commands;
 
+use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryRegistry;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\RouteGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\QueryGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\RelationshipGenerator;
@@ -188,6 +189,9 @@ class RelationMakeCommand extends Command
         ?DatabaseSchema $schema
     ): array {
         $projectRoot = base_path();
+        $cloudinary = $crud ? (new CloudinaryRegistry($projectRoot))->all() : [];
+        $cloudinaryFieldsA = $cloudinary[$this->modelBasename($modelA)] ?? [];
+        $cloudinaryFieldsB = $cloudinary[$this->modelBasename($modelB)] ?? [];
         $temporaryRoot = sys_get_temp_dir()
             . DIRECTORY_SEPARATOR . 'lrg-plan-' . bin2hex(random_bytes(8));
         $stageModelsPath = $temporaryRoot . DIRECTORY_SEPARATOR . 'app'
@@ -317,7 +321,8 @@ class RelationMakeCommand extends Command
                     $schema->table($definition->modelATable),
                     $schema,
                     $associationA,
-                    $legacyAssociationA
+                    $legacyAssociationA,
+                    $cloudinaryFieldsA
                 );
                 $crudGenerator->generateFromTable(
                     $temporaryRoot,
@@ -325,7 +330,8 @@ class RelationMakeCommand extends Command
                     $schema->table($definition->modelBTable),
                     $schema,
                     $associationB,
-                    $legacyAssociationB
+                    $legacyAssociationB,
+                    $cloudinaryFieldsB
                 );
             }
 

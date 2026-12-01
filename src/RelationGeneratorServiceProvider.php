@@ -6,6 +6,7 @@ use Illuminate\Support\ServiceProvider;
 use Franciscovillaquiran\LaravelRelationGenerator\Console\Commands\RelationMakeCommand;
 use Franciscovillaquiran\LaravelRelationGenerator\Console\Commands\FrontendTemplateCommand;
 use Franciscovillaquiran\LaravelRelationGenerator\Console\Commands\FrontendConnectCommand;
+use Franciscovillaquiran\LaravelRelationGenerator\Console\Commands\CloudinaryCommand;
 
 class RelationGeneratorServiceProvider extends ServiceProvider
 {
@@ -27,6 +28,7 @@ class RelationGeneratorServiceProvider extends ServiceProvider
                 RelationMakeCommand::class,
                 FrontendTemplateCommand::class,
                 FrontendConnectCommand::class,
+                CloudinaryCommand::class,
             ]);
         }
     }

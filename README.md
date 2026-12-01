@@ -112,9 +112,10 @@ verifies registration, not HTTP accessibility. The reusable
 inventory described in the project guide.
 
 The internal `Frontend\MetadataGenerator` can build a deterministic version
-2.0 frontend metadata contract from a current structural index, unchanged LRG
-controllers and registered routes. It does not write to the frontend. The
-packaged template validates both 1.0 and 2.0; see
+2.0 contract, or version 3.0 when selected Cloudinary fields are configured,
+from a current structural index, unchanged LRG controllers and registered
+routes. It does not write to the frontend. The packaged template validates
+versions 1.0, 2.0 and 3.0; see
 the [contract documentation](docs/REACT_ADAPTER_CONTRACT.md) before consuming it.
 
 For an N:M relation generated with `--crud --api`, the first model's controller
@@ -151,6 +152,21 @@ The API route generator is also available independently when CRUD controllers
 already exist. The command's CRUD generator refuses to overwrite a manual
 controller.
 
+Cloudinary is optional and field-specific. After installing the official PHP
+SDK and adding `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and
+`CLOUDINARY_API_SECRET` to the Laravel `.env`, enable one generated CRUD field:
+
+```bash
+composer require cloudinary/cloudinary_php
+# Add the three CLOUDINARY_* values to the Laravel .env first.
+php artisan lrg:cloudinary Product --field=image_url
+```
+
+The command refuses missing SDKs, credentials, models, URL-compatible columns
+or unchanged LRG CRUD controllers. It does not install Composer dependencies.
+See [the project guide](docs/PROJECT_GUIDE.md) for registry and regeneration
+behavior.
+
 ## Project documentation
 
 For the detailed architecture, command flow, generated files, current
@@ -165,6 +181,9 @@ is available. Install it into an existing sibling React/Vite project with:
 ```bash
 php artisan lrg:frontend:template --path=../frontend
 ```
+
+Choose the original dashboard or one of three simpler visual variants with
+`--variant=main`, `--variant=minimal`, `--variant=soft` or `--variant=night`.
 
 The command previews its changes and asks for confirmation. It recognizes only
 unmodified supported Vite starter entry points, checks installed dependencies,

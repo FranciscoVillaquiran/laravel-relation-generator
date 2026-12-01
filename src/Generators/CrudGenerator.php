@@ -19,7 +19,8 @@ class CrudGenerator
         string $projectRoot,
         string $modelClass,
         SchemaTable $table,
-        array $possibleAssociations
+        array $possibleAssociations,
+        array $cloudinaryFields = []
     ): array {
         $name = $this->modelBasename($modelClass);
         $path = rtrim($projectRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'app'
@@ -35,7 +36,7 @@ class CrudGenerator
             $variants[] = [$association];
         }
         foreach ($variants as $associations) {
-            if ($source === $this->controllerSource($modelClass, $name, $associations, $timestamps)) {
+            if ($source === $this->controllerSource($modelClass, $name, $associations, $timestamps, $cloudinaryFields)) {
                 return $associations;
             }
         }
@@ -48,7 +49,9 @@ class CrudGenerator
         SchemaTable $table,
         DatabaseSchema $schema,
         array $associations = [],
-        array $legacyAssociations = []
+        array $legacyAssociations = [],
+        array $cloudinaryFields = [],
+        array $previousCloudinaryFields = []
     ): bool {
         $modelBasename = $this->modelBasename($modelClass);
         $controllerPath = rtrim($projectRoot, DIRECTORY_SEPARATOR)
@@ -56,13 +59,33 @@ class CrudGenerator
             . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'Api'
             . DIRECTORY_SEPARATOR . $modelBasename . 'Controller.php';
         $hasTimestamps = isset($table->columns['created_at'], $table->columns['updated_at']);
-        $source = $this->controllerSource($modelClass, $modelBasename, $associations, $hasTimestamps);
+        $source = $this->controllerSource($modelClass, $modelBasename, $associations, $hasTimestamps, $cloudinaryFields);
         $basicSource = $associations === []
             ? $source
-            : $this->controllerSource($modelClass, $modelBasename, [], $hasTimestamps);
+            : $this->controllerSource($modelClass, $modelBasename, [], $hasTimestamps, $cloudinaryFields);
         $legacyBasicSource = $hasTimestamps
             ? $basicSource
-            : $this->controllerSource($modelClass, $modelBasename, [], true);
+            : $this->controllerSource($modelClass, $modelBasename, [], true, $cloudinaryFields);
+        $unconfiguredSource = $this->controllerSource($modelClass, $modelBasename, $associations, $hasTimestamps);
+        $unconfiguredBasicSource = $associations === []
+            ? $unconfiguredSource
+            : $this->controllerSource($modelClass, $modelBasename, [], $hasTimestamps);
+        $previousCloudinarySource = $this->controllerSource(
+            $modelClass,
+            $modelBasename,
+            $associations,
+            $hasTimestamps,
+            $previousCloudinaryFields
+        );
+        $previousCloudinaryBasicSource = $associations === []
+            ? $previousCloudinarySource
+            : $this->controllerSource(
+                $modelClass,
+                $modelBasename,
+                [],
+                $hasTimestamps,
+                $previousCloudinaryFields
+            );
         $legacyAssociationSource = $legacyAssociations === []
             ? null
             : $this->legacyAssociationControllerSource(
@@ -79,6 +102,10 @@ class CrudGenerator
             }
             if ($existing !== $basicSource
                 && $existing !== $legacyBasicSource
+                && $existing !== $unconfiguredSource
+                && $existing !== $unconfiguredBasicSource
+                && $existing !== $previousCloudinarySource
+                && $existing !== $previousCloudinaryBasicSource
                 && $existing !== $legacyAssociationSource) {
                 throw new RuntimeException(
                     "Controller {$controllerPath} already exists and is not an unchanged LRG-generated controller."
@@ -121,9 +148,17 @@ class CrudGenerator
         string $modelClass,
         string $modelBasename,
         array $associations,
-        bool $hasTimestamps
+        bool $hasTimestamps,
+        array $cloudinaryFields = []
     ): string
     {
+        foreach ($cloudinaryFields as $field) {
+            if (!is_string($field) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $field) !== 1) {
+                throw new RuntimeException('Invalid Cloudinary field name in CRUD generation.');
+            }
+        }
+        $cloudinaryFields = array_values(array_unique($cloudinaryFields));
+        sort($cloudinaryFields, SORT_STRING);
         $modelClass = '\\' . ltrim($modelClass, '\\');
         if (!str_contains(ltrim($modelClass, '\\'), '\\')) {
             $modelClass = '\\App\\Models\\' . ltrim($modelClass, '\\');
@@ -131,17 +166,44 @@ class CrudGenerator
         $modelImport = ltrim($modelClass, '\\');
         $resourceController = $modelBasename . 'Controller';
         $hasAssociations = $associations !== [];
+        $hasCloudinary = $cloudinaryFields !== [];
+        $usesData = $hasAssociations || $hasCloudinary;
+        $inputData = $usesData ? "        \$data = \$request->all();\n" : '';
+        $decodeRelatedIds = $hasCloudinary
+            ? "        if (is_string(\$relatedIds)) {\n"
+                . "            \$decodedRelatedIds = json_decode(\$relatedIds, true);\n"
+                . "            if (is_array(\$decodedRelatedIds)) {\n"
+                . "                \$relatedIds = \$decodedRelatedIds;\n"
+                . "            }\n"
+                . "        }\n"
+            : '';
         $associationInput = $hasAssociations
-            ? "        \$data = \$request->all();\n"
-                . "        \$hasRelatedIds = array_key_exists('related_ids', \$data);\n"
+            ? "        \$hasRelatedIds = array_key_exists('related_ids', \$data);\n"
                 . "        \$relatedIds = \$data['related_ids'] ?? [];\n"
+                . $decodeRelatedIds
                 . "        unset(\$data['related_ids']);\n"
             : '';
+        $cloudinaryInput = '';
+        foreach ($cloudinaryFields as $field) {
+            $quotedField = var_export($field, true);
+            $cloudinaryInput .= "        unset(\$data[{$quotedField}]);\n"
+                . "        if (\$request->hasFile({$quotedField})) {\n"
+                . "            \$data[{$quotedField}] = \$imageService->upload(\$request->file({$quotedField}));\n"
+                . "        }\n";
+        }
+        $serviceType = '\\Franciscovillaquiran\\LaravelRelationGenerator\\Cloudinary\\CloudinaryImageService';
+        $storeSignature = $hasCloudinary
+            ? "    public function store(Request \$request, {$serviceType} \$imageService)\n"
+            : "    public function store(Request \$request)\n";
+        $updateSignature = $hasCloudinary
+            ? "    public function update(Request \$request, {$serviceType} \$imageService, string \$id)\n"
+            : "    public function update(Request \$request, string \$id)\n";
+        $requestInput = $usesData ? "\$data" : "\$request->all()";
         $storeOperation = $hasTimestamps
-            ? "        \$record = {$modelClass}::create(" . ($hasAssociations ? "\$data" : "\$request->all()") . ");\n"
+            ? "        \$record = {$modelClass}::create({$requestInput});\n"
             : "        \$record = new {$modelClass}();\n"
                 . "        \$record->timestamps = false;\n"
-                . "        \$record->fill(" . ($hasAssociations ? "\$data" : "\$request->all()") . ");\n"
+                . "        \$record->fill({$requestInput});\n"
                 . "        \$record->save();\n";
         $updateTimestamp = $hasTimestamps ? '' : "        \$record->timestamps = false;\n";
         $storeRelatedSync = '';
@@ -167,9 +229,9 @@ class CrudGenerator
                 . "        }\n";
             $storeRelatedResponse = "\$hasRelatedIds ? \$record->load("
                 . var_export($relation, true) . ") : \$record";
-            $updateRelatedInput = "        \$data = \$request->all();\n"
-                . "        \$hasRelatedIds = array_key_exists('related_ids', \$data);\n"
+            $updateRelatedInput = "        \$hasRelatedIds = array_key_exists('related_ids', \$data);\n"
                 . "        \$relatedIds = \$data['related_ids'] ?? [];\n"
+                . $decodeRelatedIds
                 . "        unset(\$data['related_ids']);\n";
             $updateRelatedSync = "        if (\$hasRelatedIds) {\n"
                 . "            \$record->{$relation}()->sync(\$relatedIds);\n"
@@ -198,8 +260,11 @@ class CrudGenerator
             . "    public function index()\n    {\n"
             . "        return response()->json({$modelClass}::all());\n"
             . "    }\n\n"
-            . "    public function store(Request \$request)\n    {\n"
+            . $storeSignature
+            . "    {\n"
+            . $inputData
             . $associationInput
+            . $cloudinaryInput
             . $storeOperation
             . $storeRelatedSync
             . "        return response()->json({$storeRelatedResponse}, 201);\n"
@@ -207,11 +272,14 @@ class CrudGenerator
             . "    public function show(string \$id)\n    {\n"
             . "        return response()->json({$modelClass}::findOrFail(\$id));\n"
             . "    }\n\n"
-            . "    public function update(Request \$request, string \$id)\n    {\n"
+            . $updateSignature
+            . "    {\n"
             . "        \$record = {$modelClass}::findOrFail(\$id);\n"
             . $updateTimestamp
+            . $inputData
             . $updateRelatedInput
-            . "        \$record->update(" . ($hasAssociations ? "\$data" : "\$request->all()") . ");\n"
+            . $cloudinaryInput
+            . "        \$record->update({$requestInput});\n"
             . $updateRelatedSync
             . "        return response()->json({$updateRelatedResponse});\n"
             . "    }\n\n"

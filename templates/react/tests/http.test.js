@@ -60,3 +60,31 @@ test("sends an association only to its declared endpoint", async () => {
   assert.equal(call.url, "/api/things/1/tags");
   assert.equal(call.body, '{"related_ids":[7,9]}');
 });
+
+test("sends Cloudinary files as multipart and spoofs PATCH for Laravel", async () => {
+  const calls = [];
+  const imageEntity = {
+    id: "things",
+    fields: [{ name: "photo", storage: "cloudinary" }],
+  };
+  const source = createHttpSource({ api_prefix: "/api" }, async (url, options) => {
+    calls.push({ url, ...options });
+    return new Response("{}", { status: 200 });
+  });
+  const file = new Blob(["image"], { type: "image/png" });
+  await source.create(imageEntity, { name: "New", photo: file }, endpoint("POST", "/things"));
+  await source.update(imageEntity, 7, { photo: file, name: "Changed", description: null, related_ids: [] }, [
+    endpoint("PUT", "/things/{key}", one),
+    endpoint("PATCH", "/things/{key}", one),
+  ]);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].body instanceof FormData, true);
+  assert.equal(calls[0].headers["Content-Type"], undefined);
+  assert.equal(calls[0].body.get("name"), "New");
+  assert.equal(calls[0].body.get("photo").type, "image/png");
+  assert.equal(calls[1].method, "POST");
+  assert.equal(calls[1].body.get("_method"), "PATCH");
+  assert.equal(calls[1].body.get("description"), "");
+  assert.equal(calls[1].body.get("related_ids"), "[]");
+  assert.equal(calls[1].url, "/api/things/7");
+});

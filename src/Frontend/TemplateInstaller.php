@@ -23,24 +23,33 @@ class TemplateInstaller
     }
 
     /**
-     * @return array{root: string, entry: string, changes: array<string, string>, original: string, installed: bool, recovered: bool}
+     * @return array{root: string, entry: string, changes: array<string, string>, original: string, installed: bool, recovered: bool, variant: string}
      */
-    public function prepare(string $path): array
+    public function prepare(string $path, string $variant = 'main'): array
     {
+        $this->assertVariant($variant);
         $root = $this->resolveRoot($path);
         $recovered = $this->recover($root);
         if (is_file($this->safePath($root, '.lrg/frontend-connection.json'))) {
             $connected = (new FrontendConnector($this->backendRoot))->inspectFrontend($path);
-            return ['root' => $root, 'entry' => $connected['entry'], 'changes' => [], 'original' => '', 'installed' => true, 'recovered' => $recovered];
+            if ($connected['variant'] !== $variant) {
+                throw new RuntimeException("The installed template uses variant {$connected['variant']}, not {$variant}.");
+            }
+            return ['root' => $root, 'entry' => $connected['entry'], 'changes' => [], 'original' => '', 'installed' => true, 'recovered' => $recovered, 'variant' => $variant];
         }
         $entry = $this->entryPath($root);
         $this->checkProject($root, $entry);
-        $changes = $this->templateFiles($entry);
-        $manifest = $this->manifest($changes);
+        $changes = $this->templateFiles($entry, $variant);
+        $manifest = $this->manifest($changes, $variant);
         $changes[self::MANIFEST] = $manifest;
         $manifestPath = $this->safePath($root, self::MANIFEST);
 
         if (is_file($manifestPath)) {
+            $installedManifest = json_decode($this->read($manifestPath), true, 512, JSON_THROW_ON_ERROR);
+            $installedVariant = $installedManifest['template']['variant'] ?? null;
+            if ($installedVariant !== $variant) {
+                throw new RuntimeException("The installed template uses variant {$installedVariant}; reinstall it to select {$variant}.");
+            }
             if ($this->read($manifestPath) !== $manifest) {
                 throw new RuntimeException('The frontend manifest is not the expected unchanged LRG installation.');
             }
@@ -52,7 +61,7 @@ class TemplateInstaller
                 }
             }
 
-            return ['root' => $root, 'entry' => $entry, 'changes' => [], 'original' => '', 'installed' => true, 'recovered' => $recovered];
+            return ['root' => $root, 'entry' => $entry, 'changes' => [], 'original' => '', 'installed' => true, 'recovered' => $recovered, 'variant' => $variant];
         }
 
         $entryFile = $this->safePath($root, $entry);
@@ -70,7 +79,7 @@ class TemplateInstaller
             }
         }
 
-        return ['root' => $root, 'entry' => $entry, 'changes' => $changes, 'original' => $original, 'installed' => false, 'recovered' => $recovered];
+        return ['root' => $root, 'entry' => $entry, 'changes' => $changes, 'original' => $original, 'installed' => false, 'recovered' => $recovered, 'variant' => $variant];
     }
 
     public function inspectProject(string $path, ?string $originalVite = null): array
@@ -81,10 +90,11 @@ class TemplateInstaller
         return ['root' => $root, 'entry' => $entry];
     }
 
-    public function expectedInstallation(string $entry): array
+    public function expectedInstallation(string $entry, string $variant = 'main'): array
     {
-        $files = $this->templateFiles($entry);
-        return ['files' => $files, 'manifest' => $this->manifest($files)];
+        $this->assertVariant($variant);
+        $files = $this->templateFiles($entry, $variant);
+        return ['files' => $files, 'manifest' => $this->manifest($files, $variant), 'variant' => $variant];
     }
 
     public function frontendPath(string $root, string $relative): string
@@ -97,7 +107,7 @@ class TemplateInstaller
         return $this->resolveRoot($path);
     }
 
-    /** @param array{root: string, entry: string, changes: array<string, string>, original: string, installed: bool, recovered: bool} $plan */
+    /** @param array{root: string, entry: string, changes: array<string, string>, original: string, installed: bool, recovered: bool, variant: string} $plan */
     public function install(array $plan): void
     {
         if ($plan['installed']) {
@@ -107,9 +117,10 @@ class TemplateInstaller
         $this->assertRoot($root);
         $this->ensureDirectory($root, '.lrg');
         $journal = json_encode([
-            'version' => 1,
+            'version' => 2,
             'entry' => $plan['entry'],
             'original' => base64_encode($plan['original']),
+            'variant' => $plan['variant'],
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) . "\n";
         $journalPath = $this->safePath($root, self::JOURNAL);
         $handle = @fopen($journalPath, 'x+');
@@ -546,7 +557,7 @@ class TemplateInstaller
     }
 
     /** @return array<string, string> */
-    private function templateFiles(string $entry): array
+    private function templateFiles(string $entry, string $variant): array
     {
         $template = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'templates' . DIRECTORY_SEPARATOR . 'react';
         $files = [
@@ -570,11 +581,25 @@ class TemplateInstaller
             }
             $result[$destination] = $this->read($path);
         }
+        if ($variant !== 'main') {
+            $variantPath = $template . DIRECTORY_SEPARATOR . 'variants' . DIRECTORY_SEPARATOR . $variant . '.css';
+            if (!is_file($variantPath) || is_link($variantPath)) {
+                throw new RuntimeException("Packaged frontend variant is missing or unsafe: {$variant}");
+            }
+            $result['src/lrg/styles.css'] .= "\n" . $this->read($variantPath);
+        }
         return $result;
     }
 
+    private function assertVariant(string $variant): void
+    {
+        if (!in_array($variant, ['main', 'minimal', 'soft', 'night'], true)) {
+            throw new RuntimeException('Template variant must be one of: main, minimal, soft, night.');
+        }
+    }
+
     /** @param array<string, string> $files */
-    private function manifest(array $files): string
+    private function manifest(array $files, string $variant): string
     {
         $managed = [];
         foreach ($files as $path => $contents) {
@@ -582,11 +607,12 @@ class TemplateInstaller
         }
         return json_encode([
             'contract' => 'lrg.frontend.installation',
-            'version' => '1.0',
+            'version' => '2.0',
             'template' => [
                 'id' => 'lrg-react',
-                'version' => '1.0.0',
-                'metadata_contract' => ['id' => 'lrg.frontend.metadata', 'version' => '1.0'],
+                'version' => '2.0.0',
+                'variant' => $variant,
+                'metadata_contract' => ['id' => 'lrg.frontend.metadata', 'version' => '3.0'],
                 'compatibility' => self::COMPATIBILITY,
             ],
             'managed_files' => $managed,
@@ -682,17 +708,21 @@ class TemplateInstaller
         if (!is_array($journal)) {
             throw new RuntimeException('Invalid frontend installation journal; manual inspection is required.');
         }
-        if (array_keys($journal) !== ['version', 'entry', 'original'] || $journal['version'] !== 1
-            || !is_string($journal['entry']) || !is_string($journal['original'])
+        $variant = $journal['version'] === 1 ? 'main' : ($journal['variant'] ?? null);
+        $validJournal = ($journal['version'] === 1 && array_keys($journal) === ['version', 'entry', 'original'])
+            || ($journal['version'] === 2 && array_keys($journal) === ['version', 'entry', 'original', 'variant']);
+        if (!$validJournal || !is_string($journal['entry']) || !is_string($journal['original'])
+            || !is_string($variant)
             || $journal['entry'] !== $this->entryPath($root)) {
             throw new RuntimeException('Invalid frontend installation journal; manual inspection is required.');
         }
+        $this->assertVariant($variant);
         $original = base64_decode($journal['original'], true);
         if ($original === false || !$this->isStarterEntry($original, pathinfo($journal['entry'], PATHINFO_EXTENSION))) {
             throw new RuntimeException('Frontend journal does not contain a recognized starter entry point.');
         }
-        $changes = $this->templateFiles($journal['entry']);
-        $changes[self::MANIFEST] = $this->manifest($changes);
+        $changes = $this->templateFiles($journal['entry'], $variant);
+        $changes[self::MANIFEST] = $this->manifest($changes, $variant);
         $stage = $root . DIRECTORY_SEPARATOR . '.lrg' . DIRECTORY_SEPARATOR . 'frontend-install-stage.tmp';
         $this->safePath($root, '.lrg');
         if ($this->exists($stage)) {

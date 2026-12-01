@@ -29,11 +29,34 @@ function Modal({ title, children, onClose, busy }) {
   </div>;
 }
 
-function Field({ field, value, onChange, records, creating, errors }) {
+function ImageField({ field, value, file, onFileChange, disabled, required, errors }) {
+  const [preview, setPreview] = useState("");
+  useEffect(() => {
+    if (!file) {
+      setPreview("");
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  const image = preview || (typeof value === "string" ? value : "");
+  return <label className="form-field">
+    <span className="field-label">{field.label}</span>
+    <span className="image-preview">{image ? <img src={image} alt={`Vista previa de ${field.label}`} /> : <span>Sin imagen</span>}</span>
+    <input type="file" accept="image/*" disabled={disabled} required={required && !file} onChange={(event) => onFileChange(event.target.files?.[0] || null)} />
+    {errors && <span className="field-error" role="alert">{Array.isArray(errors) ? errors.join(" ") : String(errors)}</span>}
+  </label>;
+}
+
+function Field({ field, value, file, onChange, onFileChange, records, creating, busy, errors }) {
+  const required = creating && requiredOnCreate(field);
+  if (field.widget === "image") {
+    return <ImageField field={field} value={value} file={file} onFileChange={onFileChange} disabled={busy} required={required} errors={errors} />;
+  }
   const options = field.related
     ? (records[field.related.id] || []).map((item) => ({ value: String(item[field.related.primary_key]), label: recordLabel(field.related, item) }))
     : (field.constraints.enum || []).map((item) => ({ value: item, label: item }));
-  const required = creating && requiredOnCreate(field);
   const disabled = Boolean(field.related && (!field.related.operations.list || !Array.isArray(records[field.related.id])));
   const common = { name: field.name, value, onChange: (event) => onChange(event.target.value), required, disabled };
   const inputType = { string: "text", integer: "number", decimal: "number", date: "date", datetime: "datetime-local", email: "email" }[field.widget];
@@ -56,6 +79,7 @@ function RecordForm({ metadata, entity, presentation, record, records, source, o
   const fields = useMemo(() => fieldsFor(metadata, entity, presentation), [metadata, entity, presentation]);
   const associations = useMemo(() => associationFieldsFor(metadata, entity, !record), [metadata, entity, record]);
   const [values, setValues] = useState(() => initialValues(fields, record));
+  const [imageFiles, setImageFiles] = useState({});
   const [links, setLinks] = useState(() => Object.fromEntries(associations.map(({ relation }) => [relation.id, { values: [], loaded: !record, touched: false }])));
   const [localError, setLocalError] = useState("");
   useEffect(() => {
@@ -81,6 +105,9 @@ function RecordForm({ metadata, entity, presentation, record, records, source, o
         throw new Error("No se pueden cargar las opciones de un campo obligatorio.");
       }
       const payload = makePayload(available, values, !record, record);
+      for (const [name, file] of Object.entries(imageFiles)) {
+        if (file) payload[name] = file;
+      }
       addAssociationPayload(payload, associations, links, records);
       setLocalError("");
       onSave(payload);
@@ -89,7 +116,7 @@ function RecordForm({ metadata, entity, presentation, record, records, source, o
   return <Modal title={`${record ? "Editar" : "Crear"} ${presentation.label || entity.label || label(entity.id)}`} onClose={onClose} busy={busy}>
     <form onSubmit={submit}>
       {(localError || error?.message) && <p className="form-error" role="alert">{localError || error.message}</p>}
-      <div className="form-fields">{fields.map((field) => <Field key={field.name} field={field} value={values[field.name] ?? ""} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} records={records} creating={!record} errors={error?.fields?.[field.name]} />)}</div>
+      <div className="form-fields">{fields.map((field) => <Field key={field.name} field={field} value={values[field.name] ?? ""} file={imageFiles[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} onFileChange={(file) => setImageFiles((current) => ({ ...current, [field.name]: file }))} records={records} creating={!record} busy={busy} errors={error?.fields?.[field.name]} />)}</div>
       {associations.map(({ relation, target }) => {
         const selection = links[relation.id];
         const options = records[target.id] || [];
@@ -249,7 +276,9 @@ function Dashboard({ metadata, presentation, source }) {
             {loading ? <tr><td className="table-message" colSpan={visibleFields.length + 1}>Cargando registros...</td></tr>
               : !entity?.operations.list ? <tr><td className="table-message" colSpan={visibleFields.length + 1}>No hay una operación de listado disponible.</td></tr>
                 : !filtered.length ? <tr><td className="table-message" colSpan={visibleFields.length + 1}><span className="empty-icon">⌕</span><strong>{search ? "No encontramos resultados" : "Aún no hay registros"}</strong><span>Los datos aparecerán aquí.</span></td></tr>
-                  : filtered.map((record, index) => <tr key={String(record[entity.primary_key])}>{visibleFields.map((field, fieldIndex) => <td key={field.name}>{fieldIndex === 0 ? <div className="identity-cell"><span className={`row-avatar avatar-color-${index % 4}`}>{recordLabel(entity, record).slice(0, 2).toLocaleUpperCase()}</span><span><strong>{display(record[field.name])}</strong></span></div> : <span className="plain-value">{display(record[field.name])}</span>}</td>)}<td><div className="row-actions">
+                  : filtered.map((record, index) => <tr key={String(record[entity.primary_key])}>{visibleFields.map((field, fieldIndex) => <td key={field.name}>{field.storage === "cloudinary"
+                    ? record[field.name] ? <img className="table-image" src={record[field.name]} alt={`Imagen de ${recordLabel(entity, record)}`} /> : <span className="plain-value">—</span>
+                    : fieldIndex === 0 ? <div className="identity-cell"><span className={`row-avatar avatar-color-${index % 4}`}>{recordLabel(entity, record).slice(0, 2).toLocaleUpperCase()}</span><span><strong>{display(record[field.name])}</strong></span></div> : <span className="plain-value">{display(record[field.name])}</span>}</td>)}<td><div className="row-actions">
                     {entity.operations.show && <button className="icon-button" title="Consultar" aria-label={`Consultar ${recordLabel(entity, record)}`} disabled={busy} onClick={() => show(record)}>◉</button>}
                     {entity.operations.update && <button className="icon-button" title="Editar" aria-label={`Editar ${recordLabel(entity, record)}`} disabled={busy} onClick={() => { setError(null); setDialog({ kind: "edit", record }); }}>↗</button>}
                     {associationAvailable && <button className="icon-button" title="Asociaciones" aria-label={`Asociaciones ${recordLabel(entity, record)}`} disabled={busy} onClick={() => setDialog({ kind: "associations", record })}>≡</button>}
@@ -261,7 +290,7 @@ function Dashboard({ metadata, presentation, source }) {
     </main>
     {notice && <div className="toast" role="status"><span>✓</span>{notice}<button className="toast-close" onClick={() => setNotice("")} aria-label="Cerrar aviso">×</button></div>}
     {dialog && entity && (dialog.kind === "create" || dialog.kind === "edit") && <RecordForm key={`${entity.id}-${dialog.kind}`} metadata={metadata} entity={entity} presentation={presentation[entity.id] || {}} record={dialog.record} records={records} source={source} busy={busy} error={error} onClose={() => setDialog(null)} onSave={(payload) => perform(() => dialog.record ? source.update(entity, dialog.record[entity.primary_key], payload, entity.operations.update) : source.create(entity, payload, entity.operations.create), "Registro guardado.")} />}
-    {dialog?.kind === "show" && <Modal title="Detalle del registro" onClose={() => setDialog(null)}><div className="form-fields">{visibleFields.map((field) => <div className="form-field" key={field.name}><span className="field-label">{label(field.name)}</span><span>{display(dialog.record[field.name])}</span></div>)}</div></Modal>}
+    {dialog?.kind === "show" && <Modal title="Detalle del registro" onClose={() => setDialog(null)}><div className="form-fields">{visibleFields.map((field) => <div className="form-field" key={field.name}><span className="field-label">{label(field.name)}</span>{field.storage === "cloudinary" && dialog.record[field.name] ? <img className="detail-image" src={dialog.record[field.name]} alt={`Imagen de ${label(field.name)}`} /> : <span>{display(dialog.record[field.name])}</span>}</div>)}</div></Modal>}
     {dialog?.kind === "associations" && <Associations metadata={metadata} entity={entity} record={dialog.record} records={records} source={source} onClose={() => setDialog(null)} />}
   </div>;
 }
