@@ -6,7 +6,7 @@ export default [
       ecmaVersion: "latest",
       sourceType: "module",
       parserOptions: { ecmaFeatures: { jsx: true } },
-      globals: { window: "readonly", document: "readonly", structuredClone: "readonly", fetch: "readonly", Response: "readonly" },
+      globals: { window: "readonly", document: "readonly", structuredClone: "readonly", fetch: "readonly", Response: "readonly", Blob: "readonly", FormData: "readonly", URL: "readonly" },
     },
     rules: {
       "no-undef": "error",

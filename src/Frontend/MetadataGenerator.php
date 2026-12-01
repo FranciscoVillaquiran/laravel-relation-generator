@@ -2,6 +2,7 @@
 
 namespace Franciscovillaquiran\LaravelRelationGenerator\Frontend;
 
+use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryRegistry;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\CrudGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\MigrationReader;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\RegisteredApiRouteInspector;
@@ -40,6 +41,8 @@ class MetadataGenerator
         }
         $models = [];
         $byTable = [];
+        $cloudinary = (new CloudinaryRegistry($root))->all();
+        $hasCloudinaryFields = false;
         foreach ($inventory['entities'] as $entry) {
             $class = $entry['model'];
             $expectedFile = $root . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'Models'
@@ -105,15 +108,19 @@ class MetadataGenerator
                 $root,
                 get_class($model),
                 $item['table'],
-                $candidates[$tableName] ?? []
+                $candidates[$tableName] ?? [],
+                $cloudinary[basename(str_replace('\\', '/', get_class($model)))] ?? []
             );
             $fields = $this->fields(
                 $model,
                 $item['table'],
                 $item['primary'],
                 $route['resource'],
-                isset($route['operations']['store']) || isset($route['operations']['update'])
+                isset($route['operations']['store']) || isset($route['operations']['update']),
+                $cloudinary[basename(str_replace('\\', '/', get_class($model)))] ?? []
             );
+            $hasCloudinaryFields = $hasCloudinaryFields
+                || count(array_filter($fields, static fn (array $field): bool => ($field['storage'] ?? null) === 'cloudinary')) > 0;
             $item['field_names'] = array_column($fields, 'name');
             $operations = $this->operations($route['operations'], $inventory['api_prefix'], $route['resource']);
             if (isset($operations['create'])) {
@@ -149,7 +156,7 @@ class MetadataGenerator
         usort($resultRelations, static fn (array $a, array $b): int => strcmp($a['id'], $b['id']));
         return [
             'contract' => 'lrg.frontend.metadata',
-            'version' => '2.0',
+            'version' => $hasCloudinaryFields ? '3.0' : '2.0',
             'api_prefix' => $prefix,
             'entities' => $entities,
             'relations' => $resultRelations,
@@ -164,7 +171,14 @@ class MetadataGenerator
         ) . "\n";
     }
 
-    private function fields(Model $model, SchemaTable $table, string $primary, string $entity, bool $writable): array
+    private function fields(
+        Model $model,
+        SchemaTable $table,
+        string $primary,
+        string $entity,
+        bool $writable,
+        array $cloudinaryFields = []
+    ): array
     {
         $fillable = $model->getFillable();
         foreach ($fillable as $field) {
@@ -172,9 +186,26 @@ class MetadataGenerator
                 throw new RuntimeException("Entity {$entity}: fillable field is not a known table column.");
             }
         }
+        foreach ($cloudinaryFields as $cloudinaryField) {
+            $column = $table->columns[$cloudinaryField] ?? null;
+            $urlTextColumn = $column !== null && (
+                in_array($column->type, ['text', 'mediumText', 'longText'], true)
+                || ($column->type === 'string' && ($column->length === null || $column->length >= 255))
+            );
+            if (!$urlTextColumn
+                || !$model->isFillable($cloudinaryField)) {
+                throw new RuntimeException("Entity {$entity}: registered Cloudinary field {$cloudinaryField} is no longer a fillable text column.");
+            }
+        }
         $fields = [];
         foreach ($table->columns as $column) {
             $name = $column->name;
+            $cloudinary = in_array($name, $cloudinaryFields, true);
+            if ($cloudinary && ($this->sensitive($name) || in_array($name, $model->getHidden(), true)
+                || ($model->getVisible() !== [] && !in_array($name, $model->getVisible(), true))
+                || !$writable || $name === $primary)) {
+                throw new RuntimeException("Entity {$entity}: registered Cloudinary field {$name} cannot be published as editable.");
+            }
             if ($this->sensitive($name) || in_array($name, $model->getHidden(), true)
                 || ($model->getVisible() !== [] && !in_array($name, $model->getVisible(), true))) {
                 continue;
@@ -204,11 +235,14 @@ class MetadataGenerator
             }
             $field = [
                 'name' => $name,
-                'type' => $this->fieldType($column),
+                'type' => $cloudinary ? 'image' : $this->fieldType($column),
                 'access' => $writable && $name !== $primary && in_array($name, $fillable, true) && $model->isFillable($name)
                     ? 'editable' : 'read_only',
                 'constraints' => $constraints,
             ];
+            if ($cloudinary) {
+                $field['storage'] = 'cloudinary';
+            }
             if ($column->hasDefault && !$column->defaultIsExpression
                 && (is_bool($column->default) || is_int($column->default) || is_float($column->default) || $column->default === null)) {
                 $field['default'] = $column->default;

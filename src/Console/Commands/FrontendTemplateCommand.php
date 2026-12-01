@@ -8,9 +8,9 @@ use Throwable;
 
 class FrontendTemplateCommand extends Command
 {
-    protected $signature = 'lrg:frontend:template {--path= : Path to the sibling React project}';
+    protected $signature = 'lrg:frontend:template {--path= : Path to the sibling React project} {--variant=main : Template variant (main, minimal, soft, night)}';
 
-    protected $description = 'Install the LRG React template into an existing sibling Vite project';
+    protected $description = 'Install a selectable LRG React template variant into an existing sibling Vite project';
 
     public function handle(): int
     {
@@ -22,7 +22,8 @@ class FrontendTemplateCommand extends Command
                 throw new \RuntimeException('The installed PHP or Laravel version is outside the package compatibility range.');
             }
             $installer = new TemplateInstaller(base_path());
-            $plan = $installer->prepare((string) $this->option('path'));
+            $variant = (string) $this->option('variant');
+            $plan = $installer->prepare((string) $this->option('path'), $variant);
             if ($plan['recovered']) {
                 $this->warn('Recovered a previously interrupted frontend installation.');
             }
@@ -40,7 +41,7 @@ class FrontendTemplateCommand extends Command
                 return self::FAILURE;
             }
             $installer->install($plan);
-            $this->info('LRG React template installed in demonstration mode.');
+            $this->info("LRG React {$variant} template installed in demonstration mode.");
             return self::SUCCESS;
         } catch (Throwable $exception) {
             $this->error($exception->getMessage());

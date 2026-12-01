@@ -1,4 +1,4 @@
-const fieldTypes = new Set(["string", "integer", "number", "boolean", "date", "datetime", "time", "json", "uuid", "ulid", "binary", "unknown"]);
+const fieldTypes = new Set(["string", "integer", "number", "boolean", "date", "datetime", "time", "json", "uuid", "ulid", "binary", "unknown", "image"]);
 const constraintKeys = ["nullable", "required_on_create", "max_length", "precision", "scale", "unsigned", "enum"];
 const operationMethods = { list: ["GET"], create: ["POST"], show: ["GET"], update: ["PUT", "PATCH"], delete: ["DELETE"], replace: ["POST", "PUT", "PATCH"] };
 
@@ -58,8 +58,9 @@ function endpoint(value, operation) {
 
 export function validateMetadata(metadata) {
   object(metadata, ["contract", "version", "api_prefix", "entities", "relations"], ["contract", "version", "api_prefix", "entities", "relations"], "Metadatos");
-  if (metadata.contract !== "lrg.frontend.metadata" || !["1.0", "2.0"].includes(metadata.version)) throw new Error("Contrato frontend no soportado.");
-  const v2 = metadata.version === "2.0";
+  if (metadata.contract !== "lrg.frontend.metadata" || !["1.0", "2.0", "3.0"].includes(metadata.version)) throw new Error("Contrato frontend no soportado.");
+  const v3 = metadata.version === "3.0";
+  const v2 = metadata.version !== "1.0";
   if (typeof metadata.api_prefix !== "string" || (metadata.api_prefix !== "" && !/^\/(?!\/)[^?#\\]+(?<!\/)$/.test(metadata.api_prefix))) throw new Error("Prefijo API no válido.");
   if (!Array.isArray(metadata.entities) || !Array.isArray(metadata.relations)) throw new Error("Entidades y relaciones deben ser arrays.");
   const entities = new Map();
@@ -77,9 +78,14 @@ export function validateMetadata(metadata) {
     if (!Array.isArray(entity.fields)) throw new Error("Los campos deben ser un array.");
     const fields = new Map();
     for (const field of entity.fields) {
-      object(field, ["name", "type", "access", "constraints", ...(v2 ? ["default"] : [])], ["name", "type", "access", "constraints"], "Campo");
+      object(field, ["name", "type", "access", "constraints", ...(v2 ? ["default"] : []), ...(v3 ? ["storage"] : [])], ["name", "type", "access", "constraints"], "Campo");
       text(field.name, "Nombre de campo");
       if (fields.has(field.name) || !fieldTypes.has(field.type) || !["editable", "read_only"].includes(field.access)) throw new Error(`Campo inválido o duplicado: ${field.name}.`);
+      if (field.type === "image" || "storage" in field) {
+        if (!v3 || field.type !== "image" || field.storage !== "cloudinary" || field.access !== "editable") {
+          throw new Error(`Configuración de imagen inválida: ${field.name}.`);
+        }
+      }
       object(field.constraints, [...constraintKeys, ...(v2 ? ["unique", "database_required"] : [])], [], "Restricciones");
       for (const key of ["nullable", "required_on_create", "unsigned", ...(v2 ? ["unique", "database_required"] : [])]) if (key in field.constraints && typeof field.constraints[key] !== "boolean") throw new Error(`Restricción inválida: ${key}.`);
       for (const key of ["max_length", "precision", "scale"]) if (key in field.constraints && (!Number.isInteger(field.constraints[key]) || field.constraints[key] < (key === "precision" ? 1 : 0))) throw new Error(`Restricción inválida: ${key}.`);

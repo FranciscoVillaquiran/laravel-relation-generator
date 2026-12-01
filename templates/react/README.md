@@ -11,6 +11,10 @@ Esta carpeta es un proyecto de prueba autocontenido, no un instalador. No
 configura ni contacta Laravel. La fuente predeterminada es memoria, indica
 «Demostración sin backend» y pierde los cambios al recargar.
 
+El instalador permite elegir `main` (diseño original) o tres variantes
+alternativas de aspecto sencillo: `minimal`, `soft` y `night`. Las cuatro usan
+el mismo adaptador y los mismos componentes CRUD; solo cambian los estilos.
+
 ```bash
 npm ci
 npm run dev
@@ -32,7 +36,7 @@ incluye las reglas de hooks o accesibilidad de plugins.
 
 `App` recibe `metadata`, `presentation` y `source` como props. Sin props carga
 la demostración. `metadata` admite
-[`lrg.frontend.metadata` 1.0 y 2.0](../../docs/REACT_ADAPTER_CONTRACT.md).
+[`lrg.frontend.metadata` 1.0, 2.0 y 3.0](../../docs/REACT_ADAPTER_CONTRACT.md).
 Con metadatos externos y sin fuente, muestra «Sin conexión» y no reutiliza los
 datos de demostración. La validación rechaza versiones desconocidas,
 propiedades adicionales y referencias estructurales inválidas. Las
@@ -95,6 +99,12 @@ nombres que contienen `password`, `passwd`, `secret`, `token` o `credential`,
 pero ese filtro no identifica todos los datos sensibles ni reemplaza
 autorización o revisión. Una operación publicada tampoco concede permisos.
 
+En el contrato 3.0, los campos con `type: "image"` y `storage: "cloudinary"`
+ofrecen un selector de archivo con vista previa, además de miniaturas en lista
+y detalle. La fuente HTTP envía esos archivos como `FormData` a Laravel; no
+incluye credenciales ni realiza subidas directas a Cloudinary. Al editar, el
+cliente envía el archivo solo si se seleccionó uno nuevo.
+
 `src/demo.js` exporta los cuatro objetos `scenarios`: `simple`, `oneToMany`,
 `oneToOne` y `manyToMany`, además de `metadata` que los combina para navegarlos
 en una misma pantalla. Todos usan los mismos componentes y claves `code` en
@@ -109,6 +119,16 @@ Desde el backend Laravel ejecuta:
 ```bash
 php artisan lrg:frontend:template --path=../frontend
 ```
+
+Para escoger una variante usa, por ejemplo:
+
+```bash
+php artisan lrg:frontend:template --path=../frontend --variant=minimal
+```
+
+Los valores admitidos son `main`, `minimal`, `soft` y `night`. La variante queda
+registrada en el manifiesto y no se cambia al repetir el comando con otra
+opción; selecciona la variante elegida durante la primera instalación.
 
 La ruta es relativa a la raíz del proyecto Laravel, aunque Artisan se invoque
 desde otro directorio. Por decisión del proyecto, el frontend debe ser una
@@ -141,16 +161,14 @@ componentes, y rechaza cualquier archivo existente en un destino administrado.
 Las carpetas y archivos adicionales del desarrollador se conservan.
 
 El registro `frontend/.lrg/frontend-manifest.json` utiliza el contrato
-`lrg.frontend.installation` 1.0, identifica la plantilla 1.0.0, el contrato de
-metadatos y los archivos administrados con su hash SHA-256. El estado instalado
+`lrg.frontend.installation` 2.0, identifica la plantilla 2.0.0, la variante
+visual, el contrato de metadatos y los archivos administrados con su hash SHA-256. El estado instalado
 se determina al verificar el manifiesto y todos sus archivos contra la versión
 distribuida; no se añade una propiedad ajena al contrato cerrado. Una segunda
 ejecución idéntica no escribe archivos. Una edición de un archivo administrado
 o del manifiesto se reporta como conflicto.
-El manifiesto actual anuncia únicamente la versión 1.0 de metadatos aunque la
-plantilla distribuida ya valida 2.0. No constituye por sí solo evidencia de que
-una instalación anterior admita 2.0; el conector verifica además los archivos
-exactos de la plantilla distribuida y valida el JSON con su validador real.
+El manifiesto anuncia la versión máxima 3.0; el conector verifica además los
+archivos exactos de la plantilla distribuida y valida el JSON con su validador.
 
 La instalación crea un diario recuperable y usa archivos temporales dentro del
 frontend. Si ocurre un fallo ordinario intenta restaurar el starter y retirar
@@ -277,7 +295,7 @@ php artisan lrg:frontend:connect --path=../frontend
 ```
 
 El comando vuelve a validar el frontend y el backend, lee `config('app.url')`,
-verifica el contrato 2.0 con el validador React instalado y publica
+verifica el contrato 2.0 o 3.0 con el validador React instalado y publica
 `src/generated/lrg-schema.json`. Configura `fetch` con rutas relativas y un
 proxy Vite hacia el origen Laravel; después reinicia Vite. El comando verifica
 la configuración, **no** que el servidor responda. No instala dependencias ni

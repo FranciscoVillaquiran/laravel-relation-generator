@@ -9,6 +9,7 @@ export function editableFields(entity) {
 }
 
 export function widgetFor(field, hint, foreign) {
+  if (field.storage === "cloudinary") return "image";
   if (foreign || field.constraints.enum) return "select";
   if (hint === "text" && field.type === "string") return "text";
   if (hint === "email" && field.type === "string") return "email";
@@ -86,6 +87,7 @@ export function makePayload(fields, values, creating, original) {
   const payload = {};
   for (const field of fields) {
     if (!field.widget) continue;
+    if (field.widget === "image") continue;
     const raw = values[field.name];
     if (!creating && String(initialValues([field], original)[field.name]) === raw) continue;
     if (raw === "") {

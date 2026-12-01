@@ -3,6 +3,7 @@
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\MigrationReader;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\ApiRouteGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\CrudGenerator;
+use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryRegistry;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\FileChangeTransaction;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\StructuralSchema\MigrationAnalysisException;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\StructuralSchema\MigrationParser;
@@ -28,6 +29,7 @@ require_once $root . '/src/Generators/ApiRouteGenerator.php';
 require_once $root . '/src/Generators/CrudGenerator.php';
 require_once $root . '/src/Generators/FileChangeTransaction.php';
 require_once $root . '/src/Relations/RelationDefinition.php';
+require_once $root . '/src/Cloudinary/CloudinaryRegistry.php';
 
 $tests = [];
 $test = static function (string $name, callable $callback) use (&$tests): void {
@@ -848,6 +850,101 @@ PHP
             $entry->isDir() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
         }
         rmdir($projectRoot);
+    }
+});
+
+$test('generates Cloudinary-aware CRUD methods without losing existing image URLs', static function () use ($root): void {
+    $schema = (new MigrationReader())->analyze($root . '/tests/fixtures/migrations');
+    $posts = $schema->table('posts');
+    $posts->columns['image_url'] = new SchemaColumn('image_url', 'string', 255, nullable: true);
+    $projectRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lrg-cloudinary-crud-' . bin2hex(random_bytes(6));
+    if (!mkdir($projectRoot)) {
+        throw new RuntimeException("Could not create temporary Cloudinary CRUD project: {$projectRoot}");
+    }
+
+    try {
+        $generator = new CrudGenerator();
+        $generator->generateFromTable($projectRoot, 'App\\Models\\Post', $posts, $schema, [], [], ['image_url']);
+        $controller = $projectRoot . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'Http'
+            . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'Api' . DIRECTORY_SEPARATOR . 'PostController.php';
+        $source = file_get_contents($controller);
+        assertSameValue(true, str_contains($source, "hasFile('image_url')"));
+        assertSameValue(true, str_contains($source, "unset(\$data['image_url'])"));
+        assertSameValue(true, str_contains($source, 'CloudinaryImageService $imageService'));
+        token_get_all($source, TOKEN_PARSE);
+        assertSameValue([], $generator->inspectGeneratedController($projectRoot, 'App\\Models\\Post', $posts, [], ['image_url']));
+        assertSameValue(true, $generator->generateFromTable(
+            $projectRoot,
+            'App\\Models\\Post',
+            $posts,
+            $schema,
+            [],
+            [],
+            ['image_url', 'thumbnail_url'],
+            ['image_url']
+        ));
+        $source = file_get_contents($controller);
+        assertSameValue(true, str_contains($source, "hasFile('thumbnail_url')"));
+        assertSameValue(false, $generator->generateFromTable(
+            $projectRoot,
+            'App\\Models\\Post',
+            $posts,
+            $schema,
+            [],
+            [],
+            ['image_url', 'thumbnail_url']
+        ));
+        $association = ['relatedModelClass' => 'App\\Models\\Tag', 'relation' => 'tags'];
+        assertSameValue(true, $generator->generateFromTable(
+            $projectRoot,
+            'App\\Models\\Post',
+            $posts,
+            $schema,
+            [$association],
+            [],
+            ['image_url', 'thumbnail_url'],
+            ['image_url', 'thumbnail_url']
+        ));
+        $source = file_get_contents($controller);
+        assertSameValue(true, str_contains($source, "json_decode(\$relatedIds, true)"));
+        assertSameValue(true, str_contains($source, "\$record->tags()->sync(\$relatedIds)"));
+        token_get_all($source, TOKEN_PARSE);
+        assertSameValue([$association], $generator->inspectGeneratedController(
+            $projectRoot,
+            'App\\Models\\Post',
+            $posts,
+            [$association],
+            ['image_url', 'thumbnail_url']
+        ));
+    } finally {
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($projectRoot, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($iterator as $item) {
+            $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+        }
+        rmdir($projectRoot);
+    }
+});
+
+$test('persists sorted Cloudinary model and field registrations', static function (): void {
+    $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lrg-cloudinary-registry-' . bin2hex(random_bytes(6));
+    mkdir($root);
+    mkdir($root . DIRECTORY_SEPARATOR . '.lrg');
+    try {
+        $registry = new CloudinaryRegistry($root);
+        $encoded = $registry->encode(['Student' => ['photo'], 'Product' => ['thumbnail', 'image_url']]);
+        file_put_contents($registry->path(), $encoded);
+        assertSameValue([
+            'Product' => ['image_url', 'thumbnail'],
+            'Student' => ['photo'],
+        ], $registry->all());
+        assertSameValue([], (new CloudinaryRegistry($root . DIRECTORY_SEPARATOR . 'other'))->all());
+    } finally {
+        unlink($registry->path());
+        rmdir($root . DIRECTORY_SEPARATOR . '.lrg');
+        rmdir($root);
     }
 });
 

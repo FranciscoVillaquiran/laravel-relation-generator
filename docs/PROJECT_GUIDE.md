@@ -4,12 +4,12 @@ Este documento describe la arquitectura actual de LRG `v3.2.0`, incluyendo
 las capacidades heredadas y las limitaciones que requieren decisiones o
 configuración de la aplicación.
 
-La arquitectura prevista del adaptador React y sus contratos versionados se
-describen en [el contrato del adaptador React](REACT_ADAPTER_CONTRACT.md).
-Existe una [demostración independiente de la plantilla React](../templates/react/README.md);
-el comando `lrg:frontend:template` instala esa plantilla en un frontend
-existente compatible. `lrg:frontend:connect` configura el proxy de desarrollo y
-sincroniza los metadatos de un backend preparado.
+La arquitectura del adaptador React y sus contratos versionados se describen
+en [el contrato del adaptador React](REACT_ADAPTER_CONTRACT.md). El comando
+`lrg:frontend:template` instala la interfaz principal o una de tres variantes
+visuales más sencillas en un frontend existente compatible;
+`lrg:frontend:connect` configura el proxy de desarrollo y sincroniza los
+metadatos de un backend preparado.
 
 ## 1. Qué es el proyecto
 
@@ -20,6 +20,7 @@ estos comandos Artisan:
 relation:make
 lrg:frontend:template
 lrg:frontend:connect
+lrg:cloudinary
 ```
 
 `relation:make` conecta dos modelos Eloquent según las migraciones existentes.
@@ -40,8 +41,9 @@ existentes en la aplicación Laravel.
 
 ```text
 src/
-├── Console/Commands/{RelationMakeCommand,FrontendTemplateCommand,FrontendConnectCommand}.php
+├── Console/Commands/{RelationMakeCommand,FrontendTemplateCommand,FrontendConnectCommand,CloudinaryCommand}.php
 ├── Frontend/{TemplateInstaller,FrontendConnector,MetadataGenerator}.php
+├── Cloudinary/{CloudinaryRegistry,CloudinaryImageService}.php
 ├── Generators/
 │   ├── CrudGenerator.php
 │   ├── FileChangeTransaction.php
@@ -65,9 +67,12 @@ src/
 | `RelationGeneratorServiceProvider.php` | Registra los comandos cuando Laravel se ejecuta en consola. |
 | `Console/Commands/FrontendTemplateCommand.php` | Previsualiza y confirma la instalación de la plantilla React en un proyecto hermano. |
 | `Console/Commands/FrontendConnectCommand.php` | Comprueba y sincroniza la conexión frontend con el backend preparado. |
+| `Console/Commands/CloudinaryCommand.php` | Activa Cloudinary para una columna de un modelo con CRUD generado. |
 | `Frontend/TemplateInstaller.php` | Valida el proyecto y sus archivos, instala la plantilla y recupera instalaciones interrumpidas. |
 | `Frontend/FrontendConnector.php` | Valida la instalación, publica el contrato y configura el proxy Vite. |
 | `Frontend/MetadataGenerator.php` | Construye metadatos deterministas a partir del esquema y las rutas verificadas. |
+| `Cloudinary/CloudinaryRegistry.php` | Lee y serializa las columnas Cloudinary persistidas en `.lrg/cloudinary.json`. |
+| `Cloudinary/CloudinaryImageService.php` | Sube un archivo con el SDK oficial y devuelve la URL HTTPS. |
 | `Console/Commands/RelationMakeCommand.php` | Valida argumentos/opciones, prepara los cambios, coordina los generadores y confirma el índice. |
 | `Relations/RelationDefinition.php` | Transporta los modelos, la cardinalidad y los nombres opcionales de tabla. |
 | `Generators/RelationshipGenerator.php` | Calcula los nombres de las relaciones y añade sus métodos a los modelos. |
@@ -93,7 +98,7 @@ service provider en `extra.laravel.providers`. Laravel puede descubrir el
 provider mediante el descubrimiento de paquetes de Composer. El provider no
 registra servicios en `register()`; en `boot()` comprueba
 `$this->app->runningInConsole()` y registra `RelationMakeCommand`,
-`FrontendTemplateCommand` y `FrontendConnectCommand`.
+`FrontendTemplateCommand`, `FrontendConnectCommand` y `CloudinaryCommand`.
 
 Requisitos declarados:
 
@@ -794,3 +799,47 @@ Combinación ejecutada en este entorno:
 
 Los requisitos declarados del paquete siguen siendo PHP `^8.1` e Illuminate
 10–13; las combinaciones no ejecutadas requieren validación adicional en CI.
+
+## 19. Cloudinary opcional por campo
+
+El comando `lrg:cloudinary {Model} --field={column}` habilita subidas solo en
+la columna y controlador indicados. El desarrollador instala manualmente
+`cloudinary/cloudinary_php`, configura `CLOUDINARY_CLOUD_NAME`,
+`CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` en `.env`, y ejecuta el comando.
+LRG no instala el SDK ni exige `CLOUDINARY_URL`.
+
+Antes de escribir, el comando comprueba el SDK, las credenciales, el modelo
+Eloquent de `app/Models`, el esquema indexado, una columna de texto apta para
+URL, su inclusión en `$fillable` y que el controlador correspondiente siga
+siendo una salida reconocida de LRG. La operación aplica en una transacción:
+
+- `config/cloudinary.php`, que lee únicamente las tres variables Cloudinary;
+- `.lrg/cloudinary.json`, registro persistente por modelo y columna;
+- el CRUD generado de esa entidad, con inyección de
+  `CloudinaryImageService` solo cuando la lista de campos no está vacía.
+
+El servicio crea una instancia del SDK con los valores de `config()` y sube el
+archivo recibido por Laravel. Solo acepta una respuesta `secure_url` con
+esquema HTTPS. `store` y `update` ignoran cualquier URL enviada como texto:
+solo guardan la URL devuelta al recibir un archivo. En actualizaciones sin
+archivo, el campo se omite y la URL existente permanece. `destroy` no elimina
+el recurso remoto. Las demás entidades no reciben cambios ni necesitan el SDK.
+
+`relation:make --crud` vuelve a leer `.lrg/cloudinary.json` y reproduce los
+campos configurados al regenerar el controlador. El adaptador publica contrato
+3.0 solamente cuando hay campos Cloudinary activos; sin esa capacidad conserva
+el contrato 2.0. El campo se describe como `type: "image"` y
+`storage: "cloudinary"`. La plantilla renderiza un selector de archivo,
+previsualización, miniatura y vista de detalle; envía `FormData` a Laravel, no
+al servicio Cloudinary. Para actualización multipart utiliza POST con
+`_method=PATCH`.
+
+La instalación de React acepta `--variant=main`, `--variant=minimal`,
+`--variant=soft` o `--variant=night`. `main` conserva el diseño existente; las
+tres opciones restantes reutilizan los mismos componentes CRUD y adaptador con
+estilos visuales simples. El manifiesto registra la variante y el instalador no
+la cambia silenciosamente en una instalación existente.
+
+La subida real requiere credenciales Cloudinary válidas y no se ejecuta en las
+pruebas locales. Las pruebas unitarias cubren el código de generación y los
+flujos multipart con una fuente HTTP simulada.

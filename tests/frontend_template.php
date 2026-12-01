@@ -127,6 +127,25 @@ $test('recovers an interrupted installation using the journal', static function 
     $assert(!file_exists($frontend . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'lrg' . DIRECTORY_SEPARATOR . 'App.jsx'), 'Interrupted output was not removed.');
 });
 
+$test('recovers an interrupted non-default variant from its journal', static function () use ($backend, $frontend, $starter, $write, $assert): void {
+    $installer = new TemplateInstaller($backend);
+    $plan = $installer->prepare('../frontend', 'minimal');
+    $write('src/lrg/styles.css', $plan['changes']['src/lrg/styles.css']);
+    $write('src/main.jsx', $plan['changes']['src/main.jsx']);
+    $journal = json_encode([
+        'version' => 2,
+        'entry' => 'src/main.jsx',
+        'original' => base64_encode($starter),
+        'variant' => 'minimal',
+    ], JSON_THROW_ON_ERROR);
+    $write('.lrg/frontend-install-journal.json', $journal);
+    $recovered = $installer->prepare('../frontend', 'minimal');
+    $assert($recovered['recovered'], 'Non-default variant journal was not recovered.');
+    $assert($recovered['variant'] === 'minimal', 'Recovered plan lost its variant.');
+    $assert(file_get_contents($frontend . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'main.jsx') === $starter, 'Non-default interrupted entry was not restored.');
+    $assert(!file_exists($frontend . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'lrg' . DIRECTORY_SEPARATOR . 'styles.css'), 'Non-default interrupted styles were not removed.');
+});
+
 $test('rolls back after a partial installation', static function () use ($backend, $frontend, $starter, $assert, $reject): void {
     $writes = 0;
     $installer = new TemplateInstaller($backend, static function () use (&$writes): void {
@@ -159,6 +178,18 @@ $test('installs, preserves unrelated files and repeats without writes', static f
     $assert(is_file($manifestPath), 'A stale plan removed an existing installation.');
     $write('src/lrg/App.jsx', 'local edit');
     $reject(fn () => $installer->prepare('../frontend'), 'modified');
+});
+
+$test('offers three additional simple selectable React variants', static function () use ($backend, $assert, $reject): void {
+    $installer = new TemplateInstaller($backend);
+    $expectedMain = $installer->expectedInstallation('src/main.jsx', 'main');
+    foreach (['minimal', 'soft', 'night'] as $variant) {
+        $expected = $installer->expectedInstallation('src/main.jsx', $variant);
+        $assert($expected['variant'] === $variant, "Variant {$variant} was not retained.");
+        $assert($expected['files']['src/lrg/styles.css'] !== $expectedMain['files']['src/lrg/styles.css'], "Variant {$variant} did not select distinct styles.");
+        $assert(str_contains($expected['files']['src/lrg/styles.css'], '{'), "Variant {$variant} did not contain CSS.");
+    }
+    $reject(fn () => $installer->expectedInstallation('src/main.jsx', 'unknown'), 'must be one of');
 });
 
 $failures = 0;

@@ -1,4 +1,4 @@
-# Adaptador React: arquitectura y contratos 1.0
+# Adaptador React: arquitectura y contratos versionados
 
 Este documento define la base del adaptador y sus contratos, independientes del
 formato interno del índice LRG. `lrg:frontend:template` está implementado;
@@ -9,7 +9,7 @@ instalación y conexión se documentan en [la plantilla](../templates/react/READ
 
 Los únicos comandos públicos frontend previstos son:
 
-- `php artisan lrg:frontend:template --path=../frontend`: verificar el proyecto
+- `php artisan lrg:frontend:template --path=../frontend --variant=main`: verificar el proyecto
   React/Vite y la compatibilidad de una plantilla distribuida por LRG, preparar
   e instalar sus archivos administrados y registrar el manifiesto. No conecta
   el backend, crea proyectos ni instala dependencias npm.
@@ -193,8 +193,8 @@ requiere otra versión de contrato y una negociación explícita con la plantill
 ## Contrato de metadatos `lrg.frontend.metadata` versión `2.0`
 
 La versión 2.0 es incompatible con 1.0: añade propiedades a objetos cerrados.
-La plantilla distribuida valida ambas versiones; una versión desconocida se
-rechaza. El manifiesto de instalación actual anuncia únicamente 1.0: el
+La plantilla distribuida valida 1.0, 2.0 y 3.0; una versión desconocida se
+rechaza. El manifiesto identifica la versión máxima del contrato admitido; el
 conector coteja los archivos con la plantilla distribuida y valida el JSON con
 el validador instalado antes de publicar `frontend/src/generated/lrg-schema.json`.
 
@@ -305,23 +305,53 @@ servicio rechaza la entidad en lugar de anunciar una creación inutilizable.
 Las restricciones de base de datos no implican validación HTTP. No se infieren
 etiquetas o campos de representación a partir de nombres de columnas.
 
-## Manifiesto de instalación `lrg.frontend.installation` versión `1.0`
+## Contrato de metadatos `lrg.frontend.metadata` versión `3.0`
+
+La versión 3.0 conserva los objetos y operaciones de 2.0. Su único cambio
+adicional es el campo opcional `storage` en una definición de campo, usado
+solo para los modelos y columnas guardados en el registro Cloudinary local:
+
+```json
+{
+  "name": "image_url",
+  "type": "image",
+  "access": "editable",
+  "constraints": {"nullable": true, "unsigned": false, "database_required": false},
+  "storage": "cloudinary"
+}
+```
+
+`type: "image"` solo es válido en 3.0 y requiere
+`storage: "cloudinary"` y `access: "editable"`. No se publican credenciales;
+la respuesta CRUD normal contiene la URL HTTPS almacenada en el campo. Cuando
+ninguna columna tiene Cloudinary configurado, el generador sigue produciendo
+la versión 2.0.
+
+La plantilla muestra un input de archivo y una vista previa local en
+creación/edición, una miniatura en listados y la imagen en el detalle. El
+cliente envía `FormData` a Laravel, no a Cloudinary. Para actualización
+multipart usa POST con `_method=PATCH`, que Laravel interpreta como la ruta
+CRUD existente. Sin archivo nuevo, el cliente omite el campo y el backend
+conserva su URL.
+
+## Manifiesto de instalación `lrg.frontend.installation` versión `2.0`
 
 El registro previsto es `frontend/.lrg/frontend-manifest.json`, JSON UTF-8:
 
 ```json
 {
   "contract": "lrg.frontend.installation",
-  "version": "1.0",
+  "version": "2.0",
   "template": {
     "id": "lrg-react",
-    "version": "1.0.0",
-    "metadata_contract": {"id": "lrg.frontend.metadata", "version": "1.0"},
+    "version": "2.0.0",
+    "variant": "minimal",
+    "metadata_contract": {"id": "lrg.frontend.metadata", "version": "3.0"},
     "compatibility": {
-      "php": ">=8.1",
+      "php": ">=8.1 <9",
       "laravel": ">=10 <14",
       "react": ">=18 <20",
-      "vite": ">=5 <7"
+      "vite": ">=5 <8"
     }
   },
   "managed_files": [
@@ -330,15 +360,17 @@ El registro previsto es `frontend/.lrg/frontend-manifest.json`, JSON UTF-8:
 }
 ```
 
-Los valores de versión y rangos son **solo un ejemplo**, no una afirmación de
-compatibilidad ni una plantilla implementada. Las propiedades mostradas son
-obligatorias y no se admiten otras en 1.0. `template.id` identifica la plantilla;
+Los valores de versión y rangos identifican la plantilla distribuida. Las
+propiedades mostradas son obligatorias y no se admiten otras en 2.0.
+`template.id` identifica la plantilla;
 `template.version` es su versión exacta; `metadata_contract` identifica el
 contrato soportado. `compatibility` contiene rangos Composer para `php` y
 `laravel` y rangos npm para `react` y `vite`. Deben corresponder a capacidades
-realmente probadas de la plantilla distribuida, no a supuestos de este ejemplo.
+realmente probadas de la plantilla distribuida.
 Se comparan contra las versiones efectivamente instaladas y las capacidades
 necesarias; un rango por sí solo no demuestra compatibilidad.
+`template.variant` es uno de `main`, `minimal`, `soft` o `night` y fija los
+estilos visuales elegidos durante la instalación.
 
 Cada entrada de `managed_files` tiene una ruta relativa normalizada con `/`,
 un SHA-256 hexadecimal minúsculo de los bytes instalados y `role`: `template`,
@@ -372,7 +404,7 @@ absolutas, secretos ni contenido privado del backend.
 - La configuración de conexión se centraliza en `.lrg/vite-proxy.mjs` y
   `src/generated/lrg-http.js`. El registro separado
   `.lrg/frontend-connection.json` identifica los archivos y sus hashes, sin
-  alterar el manifiesto cerrado de instalación 1.0. La dirección del backend
+  alterar el manifiesto cerrado de instalación 2.0. La dirección del backend
   proviene de `config('app.url')`; se rechazan URLs inválidas o con credenciales,
   query o fragmento. El navegador utiliza rutas relativas y no recibe APP_URL.
 - Laravel/PHP y React/npm mantienen dependencias independientes; LRG no instala
