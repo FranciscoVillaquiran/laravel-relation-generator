@@ -802,21 +802,41 @@ Los requisitos declarados del paquete siguen siendo PHP `^8.1` e Illuminate
 
 ## 19. Cloudinary opcional por campo
 
-El comando `lrg:cloudinary {Model} --field={column}` habilita subidas solo en
-la columna y controlador indicados. El desarrollador instala manualmente
+El comando `lrg:cloudinary {Model} --field={column}` habilita subidas solo para
+el modelo y campo indicados. El desarrollador instala manualmente
 `cloudinary/cloudinary_php`, configura `CLOUDINARY_CLOUD_NAME`,
 `CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` en `.env`, y ejecuta el comando.
 LRG no instala el SDK ni exige `CLOUDINARY_URL`.
 
 Antes de escribir, el comando comprueba el SDK, las credenciales, el modelo
-Eloquent de `app/Models`, el esquema indexado, una columna de texto apta para
-URL, su inclusión en `$fillable` y que el controlador correspondiente siga
-siendo una salida reconocida de LRG. La operación aplica en una transacción:
+Eloquent de `app/Models`, el esquema indexado y que el controlador
+correspondiente siga siendo una salida reconocida de LRG. Si la columna no
+existe en el esquema, crea una migración nueva y reversible que agrega
+`TEXT nullable`; nunca reescribe migraciones existentes. Si la columna existe
+con un tipo que no es apto para una URL, el comando falla sin alterarla.
+
+El campo se agrega a `$fillable` preservando las entradas existentes cuando
+el modelo tiene una lista literal compatible. Las declaraciones `$guarded`,
+listas calculadas o configuraciones ambiguas se rechazan para evitar cambiar
+silenciosamente la política de asignación. Si una columna existente ya es
+apta, no se crea otra migración. Tras generar una migración nueva, hay que
+ejecutar `php artisan migrate` antes de usar las subidas.
+
+Los cambios del comando (migración nueva, modelo, controlador, configuración,
+registro e índice estructural) se preparan en una transacción de archivos:
 
 - `config/cloudinary.php`, que lee únicamente las tres variables Cloudinary;
 - `.lrg/cloudinary.json`, registro persistente por modelo y columna;
+- `.lrg/lrg-index.json`, actualizado cuando se agrega la migración;
 - el CRUD generado de esa entidad, con inyección de
   `CloudinaryImageService` solo cuando la lista de campos no está vacía.
+
+Ejemplo, incluso si `image_url` todavía no existe en la migración:
+
+```bash
+php artisan lrg:cloudinary Product --field=image_url
+php artisan migrate
+```
 
 El servicio crea una instancia del SDK con los valores de `config()` y sube el
 archivo recibido por Laravel. Solo acepta una respuesta `secure_url` con

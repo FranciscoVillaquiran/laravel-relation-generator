@@ -169,6 +169,100 @@ class ModelSourceEditor
     }
 
     /**
+     * Add only the requested fields to a model's literal allowlist.
+     *
+     * @param list<string> $columns
+     */
+    public function prepareAddFillableColumns(string $modelPath, array $columns, string $expectedClass): ?string
+    {
+        if (!is_file($modelPath)) {
+            throw new RuntimeException("Model not found: {$modelPath}");
+        }
+        foreach ($columns as $column) {
+            if (!is_string($column) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $column) !== 1) {
+                throw new RuntimeException('Fillable column names must be valid identifiers.');
+            }
+        }
+
+        $source = file_get_contents($modelPath);
+        if ($source === false) {
+            throw new RuntimeException("Could not read model: {$modelPath}");
+        }
+
+        try {
+            $tokens = token_get_all($source, TOKEN_PARSE);
+        } catch (ParseError $exception) {
+            throw new RuntimeException("Could not parse model {$modelPath}: {$exception->getMessage()}", 0, $exception);
+        }
+
+        $class = $this->classBody($tokens, $expectedClass, $modelPath);
+        $depth = 1;
+        $fillable = [];
+        $guardedFound = false;
+        for ($index = $class['open'] + 1; $index < $class['close']; $index++) {
+            $token = $tokens[$index];
+            if ($depth === 1 && is_array($token) && $token[0] === T_VARIABLE) {
+                if ($token[1] === '$guarded') {
+                    $guardedFound = true;
+                }
+                if ($token[1] === '$fillable') {
+                    $end = $this->findTokenValue($tokens, $index + 1, ';', $class['close']);
+                    if ($end === null) {
+                        throw new RuntimeException("Could not read the \$fillable property in {$modelPath}.");
+                    }
+                    $fillable[] = $this->fillableProperty($tokens, $index, $end, $source, $modelPath);
+                }
+            }
+
+            $value = $this->tokenValue($token);
+            if ($value === '{') {
+                $depth++;
+            } elseif ($value === '}') {
+                $depth--;
+            }
+        }
+
+        if ($guardedFound) {
+            throw new RuntimeException(
+                "Model {$modelPath} declares \$guarded; LRG cannot safely add Cloudinary fields to \$fillable."
+            );
+        }
+        if (count($fillable) > 1) {
+            throw new RuntimeException("Model {$modelPath} has multiple \$fillable declarations.");
+        }
+
+        if ($fillable === []) {
+            $offset = $this->offsetAtToken($tokens, $class['close'], strlen($source));
+            $indent = $this->indentationAt($source, $offset);
+            $indent = $indent === '' ? '    ' : $indent;
+            $updatedSource = substr_replace($source, "\n" . $this->formatFillable($columns, $indent) . "\n", $offset, 0);
+        } else {
+            [$start, $end, $existing, $duplicates] = $fillable[0];
+            if ($duplicates !== []) {
+                throw new RuntimeException(
+                    "Model {$modelPath} contains duplicate entries in its manual \$fillable property."
+                );
+            }
+            $merged = array_values(array_unique(array_merge($existing, $columns)));
+            if ($merged === $existing) {
+                return null;
+            }
+            $lineStart = strrpos(substr($source, 0, $start), "\n");
+            $lineStart = $lineStart === false ? 0 : $lineStart + 1;
+            $indent = substr($source, $lineStart, $start - $lineStart);
+            $updatedSource = substr_replace($source, $this->formatFillable($merged, $indent), $start, $end - $start);
+        }
+
+        try {
+            token_get_all($updatedSource, TOKEN_PARSE);
+        } catch (ParseError $exception) {
+            throw new RuntimeException("Generated \$fillable is invalid PHP for {$modelPath}.", 0, $exception);
+        }
+
+        return $updatedSource;
+    }
+
+    /**
      * @param list<array|string> $tokens
      * @return array{0: int, 1: int, 2: list<string>, 3: list<string>}
      */
