@@ -3,10 +3,13 @@
 namespace Franciscovillaquiran\LaravelRelationGenerator\Console\Commands;
 
 use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryRegistry;
+use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryMigrationGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\CrudGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\FileChangeTransaction;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\MigrationReader;
+use Franciscovillaquiran\LaravelRelationGenerator\Generators\ModelSourceEditor;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\RegisteredApiRouteInspector;
+use Franciscovillaquiran\LaravelRelationGenerator\Generators\StructuralSchema\SchemaColumn;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\RelationshipGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Relations\RelationDefinition;
 use Illuminate\Console\Command;
@@ -17,7 +20,7 @@ use Throwable;
 
 class CloudinaryCommand extends Command
 {
-    protected $signature = 'lrg:cloudinary {model : Existing model in app/Models} {--field= : Text column that stores the image URL}';
+    protected $signature = 'lrg:cloudinary {model : Existing model in app/Models} {--field= : Column to store the image URL; created as nullable TEXT if missing}';
 
     protected $description = 'Enable Cloudinary uploads for one generated CRUD model field';
 
@@ -46,23 +49,56 @@ class CloudinaryCommand extends Command
             $model = $reflection->newInstance();
 
             $root = base_path();
-            $schema = (new MigrationReader())->analyzeCurrent(
-                database_path('migrations'),
-                $root . DIRECTORY_SEPARATOR . '.lrg' . DIRECTORY_SEPARATOR . 'lrg-index.json',
-                $root
-            );
+            $migrationDirectory = database_path('migrations');
+            $indexPath = $root . DIRECTORY_SEPARATOR . '.lrg' . DIRECTORY_SEPARATOR . 'lrg-index.json';
+            $reader = new MigrationReader();
+            $schema = $reader->analyzeCurrent($migrationDirectory, $indexPath, $root);
             $table = $schema->table($model->getTable());
-            if ($table === null || !isset($table->columns[$field])) {
-                throw new RuntimeException("Column {$field} does not exist on model {$modelName}.");
+            if ($table === null) {
+                throw new RuntimeException("Table {$model->getTable()} does not exist in the migration schema for {$modelName}.");
             }
-            $column = $table->columns[$field];
-            $urlTextColumn = in_array($column->type, ['text', 'mediumText', 'longText'], true)
-                || ($column->type === 'string' && ($column->length === null || $column->length >= 255));
-            if (!$urlTextColumn) {
-                throw new RuntimeException("Column {$modelName}.{$field} must be a text-compatible column for a URL.");
+
+            $migrationPath = null;
+            $migrationSource = null;
+            if (isset($table->columns[$field])) {
+                if (!$this->isUrlColumn($table->columns[$field])) {
+                    throw new RuntimeException(
+                        "Column {$modelName}.{$field} already exists with an incompatible type. "
+                        . 'LRG will not alter existing columns automatically.'
+                    );
+                }
+            } else {
+                $migrationPath = $this->newMigrationPath($migrationDirectory, $table->name, $field);
+                $migrationSource = (new CloudinaryMigrationGenerator())->source($table->name, $field);
+                $temporaryRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lrg-cloudinary-' . bin2hex(random_bytes(8));
+                if (!mkdir($temporaryRoot, 0777, true)) {
+                    throw new RuntimeException('Could not prepare Cloudinary staging directory.');
+                }
+                $stagedMigration = $temporaryRoot . DIRECTORY_SEPARATOR . basename($migrationPath);
+                if (file_put_contents($stagedMigration, $migrationSource, LOCK_EX) !== strlen($migrationSource)) {
+                    throw new RuntimeException('Could not stage the Cloudinary field migration.');
+                }
+                $schema = $reader->analyze(
+                    array_merge($schema->migrationFiles, [$stagedMigration]),
+                    $temporaryRoot . DIRECTORY_SEPARATOR . 'index.json',
+                    false
+                );
+                $table = $schema->table($model->getTable());
+                if ($table === null || !isset($table->columns[$field]) || !$this->isUrlColumn($table->columns[$field])) {
+                    throw new RuntimeException('The staged Cloudinary migration did not produce the expected URL column.');
+                }
             }
+
+            $modelSource = null;
             if (!$model->isFillable($field)) {
-                throw new RuntimeException("Column {$modelName}.{$field} must be fillable for the generated CRUD.");
+                $modelSource = (new ModelSourceEditor())->prepareAddFillableColumns(
+                    $modelPath,
+                    [$field],
+                    $modelName
+                );
+                if ($modelSource === null) {
+                    throw new RuntimeException("Could not make {$modelName}.{$field} fillable for the generated CRUD.");
+                }
             }
 
             $controllerPath = app_path('Http' . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR
@@ -100,7 +136,12 @@ class CloudinaryCommand extends Command
             sort($configuredFields, SORT_STRING);
             $models[$modelName] = $configuredFields;
 
-            $temporaryRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lrg-cloudinary-' . bin2hex(random_bytes(8));
+            if ($temporaryRoot === null) {
+                $temporaryRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lrg-cloudinary-' . bin2hex(random_bytes(8));
+                if (!mkdir($temporaryRoot, 0777, true)) {
+                    throw new RuntimeException('Could not prepare Cloudinary controller staging directory.');
+                }
+            }
             $stagedController = $temporaryRoot . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR
                 . 'Http' . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'Api'
                 . DIRECTORY_SEPARATOR . $modelName . 'Controller.php';
@@ -137,12 +178,30 @@ class CloudinaryCommand extends Command
                 $registry->path() => $registry->encode($models),
                 $controllerPath => $controller,
             ];
+            if ($modelSource !== null) {
+                $changes[$modelPath] = $modelSource;
+            }
+            if ($migrationPath !== null && $migrationSource !== null) {
+                $changes[$migrationPath] = $migrationSource;
+                $indexContents = file_get_contents($indexPath);
+                if ($indexContents === false) {
+                    throw new RuntimeException("Could not read the structural migration index: {$indexPath}");
+                }
+                $changes[$indexPath] = $indexContents;
+            }
             if (!is_file($configPath)) {
                 $changes[$configPath] = $config;
             }
             $transaction = new FileChangeTransaction();
             $transaction->apply($changes);
+            if ($migrationPath !== null) {
+                $reader->analyze($migrationDirectory, $indexPath, $root);
+                $reader->analyzeCurrent($migrationDirectory, $indexPath, $root);
+            }
             foreach ($changes as $path => $contents) {
+                if ($path === $indexPath && $migrationPath !== null) {
+                    continue;
+                }
                 if (!is_file($path) || file_get_contents($path) !== $contents) {
                     throw new RuntimeException("Could not verify Cloudinary configuration output: {$path}");
                 }
@@ -151,6 +210,13 @@ class CloudinaryCommand extends Command
             $transaction = null;
 
             $this->info("Cloudinary enabled for {$modelName}.{$field}.");
+            if ($migrationPath !== null) {
+                $this->line('Migration created: ' . $migrationPath);
+                $this->warn('Run php artisan migrate before using Cloudinary uploads.');
+            }
+            if ($modelSource !== null) {
+                $this->line("Updated \$fillable on {$modelName}.");
+            }
             return self::SUCCESS;
         } catch (Throwable $exception) {
             if ($transaction !== null) {
@@ -195,6 +261,24 @@ class CloudinaryCommand extends Command
             . "    'api_key' => env('CLOUDINARY_API_KEY'),\n"
             . "    'api_secret' => env('CLOUDINARY_API_SECRET'),\n"
             . "];\n";
+    }
+
+    private function isUrlColumn(SchemaColumn $column): bool
+    {
+        return in_array($column->type, ['text', 'mediumText', 'longText'], true)
+            || ($column->type === 'string' && ($column->length === null || $column->length >= 255));
+    }
+
+    private function newMigrationPath(string $migrationDirectory, string $table, string $field): string
+    {
+        $timestamp = new \DateTimeImmutable();
+        do {
+            $name = $timestamp->format('Y_m_d_His') . "_add_{$field}_to_{$table}_table.php";
+            $path = $migrationDirectory . DIRECTORY_SEPARATOR . $name;
+            $timestamp = $timestamp->modify('+1 second');
+        } while (file_exists($path));
+
+        return $path;
     }
 
     private function associationCandidates(string $modelClass, string $tableName, $schema): array

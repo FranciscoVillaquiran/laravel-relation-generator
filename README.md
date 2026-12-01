@@ -162,9 +162,12 @@ composer require cloudinary/cloudinary_php
 php artisan lrg:cloudinary Product --field=image_url
 ```
 
-The command refuses missing SDKs, credentials, models, URL-compatible columns
-or unchanged LRG CRUD controllers. It does not install Composer dependencies.
-See [the project guide](docs/PROJECT_GUIDE.md) for registry and regeneration
+If the field is missing, the command creates a new reversible nullable `TEXT`
+migration and adds it to the model's literal `$fillable` list when safe. It
+does not rewrite existing migrations or automatically alter an incompatible
+existing column. Run `php artisan migrate` before using uploads. The command
+does not install Composer dependencies. See
+[the project guide](docs/PROJECT_GUIDE.md) for registry and regeneration
 behavior.
 
 ## Project documentation

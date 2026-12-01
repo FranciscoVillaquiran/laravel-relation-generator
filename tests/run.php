@@ -4,6 +4,7 @@ use Franciscovillaquiran\LaravelRelationGenerator\Generators\MigrationReader;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\ApiRouteGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\CrudGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryRegistry;
+use Franciscovillaquiran\LaravelRelationGenerator\Cloudinary\CloudinaryMigrationGenerator;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\FileChangeTransaction;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\StructuralSchema\MigrationAnalysisException;
 use Franciscovillaquiran\LaravelRelationGenerator\Generators\StructuralSchema\MigrationParser;
@@ -30,6 +31,7 @@ require_once $root . '/src/Generators/CrudGenerator.php';
 require_once $root . '/src/Generators/FileChangeTransaction.php';
 require_once $root . '/src/Relations/RelationDefinition.php';
 require_once $root . '/src/Cloudinary/CloudinaryRegistry.php';
+require_once $root . '/src/Cloudinary/CloudinaryMigrationGenerator.php';
 
 $tests = [];
 $test = static function (string $name, callable $callback) use (&$tests): void {
@@ -651,6 +653,74 @@ $test('generates fillable safely from schema and protects manual configuration',
             unlink($model);
         }
         rmdir($modelsPath);
+    }
+});
+
+$test('adds a Cloudinary field to a model fillable without overwriting manual entries', static function (): void {
+    $modelsPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lrg-cloudinary-fillable-' . bin2hex(random_bytes(6));
+    if (!mkdir($modelsPath)) {
+        throw new RuntimeException("Could not create temporary models directory: {$modelsPath}");
+    }
+
+    $modelPath = $modelsPath . DIRECTORY_SEPARATOR . 'Product.php';
+    $source = "<?php\nnamespace App\\Models;\nclass Product {\n    protected \$fillable = ['name', 'sku'];\n    public function existing(): string { return 'kept'; }\n}\n";
+    try {
+        file_put_contents($modelPath, $source);
+        $editor = new \Franciscovillaquiran\LaravelRelationGenerator\Generators\ModelSourceEditor();
+        $updated = $editor->prepareAddFillableColumns($modelPath, ['image_url'], 'Product');
+        assertSameValue(true, is_string($updated));
+        assertSameValue(true, str_contains($updated, "'name'"));
+        assertSameValue(true, str_contains($updated, "'sku'"));
+        assertSameValue(true, str_contains($updated, "'image_url'"));
+        assertSameValue(true, str_contains($updated, "public function existing(): string"));
+        assertSameValue(null, $editor->prepareAddFillableColumns($modelPath, ['name'], 'Product'));
+
+        $plainPath = $modelsPath . DIRECTORY_SEPARATOR . 'PlainProduct.php';
+        file_put_contents($plainPath, "<?php\nclass PlainProduct {\n}\n");
+        $plain = $editor->prepareAddFillableColumns($plainPath, ['image_url'], 'PlainProduct');
+        assertSameValue(true, str_contains($plain, 'protected $fillable = ['));
+        assertSameValue(true, str_contains($plain, "'image_url'"));
+
+        $guardedPath = $modelsPath . DIRECTORY_SEPARATOR . 'GuardedProduct.php';
+        file_put_contents($guardedPath, "<?php\nclass GuardedProduct {\n    protected \$guarded = [];\n}\n");
+        try {
+            $editor->prepareAddFillableColumns($guardedPath, ['image_url'], 'GuardedProduct');
+            throw new RuntimeException('Expected guarded models to be rejected.');
+        } catch (RuntimeException $exception) {
+            assertSameValue(true, str_contains($exception->getMessage(), '$guarded'));
+        }
+    } finally {
+        foreach (glob($modelsPath . DIRECTORY_SEPARATOR . '*.php') ?: [] as $path) {
+            unlink($path);
+        }
+        rmdir($modelsPath);
+    }
+});
+
+$test('creates a reversible nullable text migration for a Cloudinary URL', static function () use ($root): void {
+    $migrationPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . '2026_01_04_000001_add_image_url_to_posts_table.php';
+    $source = (new CloudinaryMigrationGenerator())->source('posts', 'image_url');
+    try {
+        file_put_contents($migrationPath, $source);
+        $schema = (new MigrationReader())->analyze(
+            [$root . '/tests/fixtures/migrations', $migrationPath],
+            null,
+            false
+        );
+        $column = $schema->table('posts')->columns['image_url'];
+        assertSameValue('text', $column->type);
+        assertSameValue(true, $column->nullable);
+        assertSameValue(true, str_contains($source, "\$table->dropColumn('image_url')"));
+        try {
+            (new CloudinaryMigrationGenerator())->source('posts;drop', 'image_url');
+            throw new RuntimeException('Expected invalid migration identifiers to be rejected.');
+        } catch (RuntimeException $exception) {
+            assertSameValue(true, str_contains($exception->getMessage(), 'identifier'));
+        }
+    } finally {
+        if (is_file($migrationPath)) {
+            unlink($migrationPath);
+        }
     }
 });
 
